@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HandVision ASL - Nhận Diện Chữ Cái Tiếng Anh (A-Z)</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+  <div class="app-container">
+    <!-- Header -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="logo-icon">🤟</div>
+        <div>
+          <h1>HandVision ASL Alphabet</h1>
+          <span class="badge">Nhận diện 26 chữ cái A–Z • High-FPS</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button id="btn-guide" class="secondary-btn">📖 Bảng ký hiệu A–Z</button>
+        <button id="btn-toggle-cam" class="primary-btn">Bật Camera</button>
+      </div>
+    </header>
+
+    <!-- Main Dashboard -->
+    <main class="main-grid">
+      <!-- Left: Camera -->
+      <section class="camera-card">
+        <div class="canvas-wrapper">
+          <video id="input-video" playsinline style="display: none;"></video>
+          <canvas id="output-canvas" width="640" height="480"></canvas>
+
+          <div class="overlay-top">
+            <span id="status-badge" class="status-pill offline">● Camera đang tắt</span>
+            <span id="fps-badge" class="fps-pill">0 FPS</span>
+          </div>
+
+          <div id="camera-placeholder" class="placeholder">
+            <div class="placeholder-icon">📷</div>
+            <p>Nhấn <strong>"Bật Camera"</strong> và giơ ký hiệu chữ cái tiếng Anh (A–Z)</p>
+            <small>Hỗ trợ nhận diện tức thì + Tự dạy mẫu tay riêng (KNN Classifier)</small>
+          </div>
+        </div>
+
+        <!-- Word Builder Bar -->
+        <div class="word-builder">
+          <div class="word-header">
+            <span>GHÉP TỪ TỰ ĐỘNG (Giữ yên 1.2s để nhập chữ)</span>
+            <div class="hold-bar-track">
+              <div id="hold-progress" class="hold-bar-fill"></div>
+            </div>
+          </div>
+          <div class="word-display-row">
+            <input type="text" id="word-output" placeholder="Chữ cái được ghép sẽ hiện ở đây..." readonly />
+            <button id="btn-space" class="tool-btn" title="Thêm dấu cách">Space</button>
+            <button id="btn-backspace" class="tool-btn" title="Xóa 1 ký tự">⌫</button>
+            <button id="btn-speak" class="tool-btn accent" title="Đọc thành tiếng">🔊 Đọc</button>
+            <button id="btn-clear" class="tool-btn danger" title="Xóa toàn bộ">Xóa</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Recognition & Custom Training -->
+      <aside class="stats-panel">
+        <!-- Detected Letter Card -->
+        <div class="letter-card">
+          <span class="label">CHỮ CÁI NHẬN DIỆN ĐƯỢC</span>
+          <div id="detected-letter" class="big-letter">-</div>
+          <div id="letter-hint" class="hint-text">Hãy đưa 1 bàn tay vào khung hình</div>
+          <div id="confidence-tag" class="confidence-pill">Chế độ: Nhận diện hình học + Mẫu tùy chỉnh</div>
+        </div>
+
+        <!-- Custom Trainer Card -->
+        <div class="trainer-card">
+          <div class="trainer-header">
+            <h3>🧠 Dạy AI mẫu tay của bạn</h3>
+            <span id="sample-counter" class="sample-badge">0 mẫu đã lưu</span>
+          </div>
+          <p class="trainer-desc">
+            Nếu một chữ cái khó nhận diện do góc tay, hãy chọn chữ đó, giơ tay đúng tư thế trước camera và nhấn <strong>"Lưu mẫu"</strong>.
+          </p>
+
+          <div class="trainer-controls">
+            <select id="train-letter-select"></select>
+            <button id="btn-record-sample" class="primary-btn small">➕ Lưu mẫu (5 frame)</button>
+          </div>
+
+          <div class="trainer-actions">
+            <button id="btn-export-data" class="secondary-btn small">💾 Xuất JSON</button>
+            <label class="secondary-btn small file-label">
+              📂 Nạp JSON
+              <input type="file" id="input-import-data" accept=".json" hidden />
+            </label>
+            <button id="btn-reset-samples" class="secondary-btn small danger-text">🗑️ Xóa mẫu</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Modal Bảng hướng dẫn A-Z -->
+  <div id="guide-modal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>Bảng Ký Hiệu Chữ Cái Tiếng Anh (ASL A–Z)</h2>
+        <button id="btn-close-guide" class="close-btn">✕</button>
+      </div>
+      <div id="alphabet-grid" class="alphabet-grid"></div>
+    </div>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>
