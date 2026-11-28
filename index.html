@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HandVision Auto-Video Learner AI v8 - Nạp Video Tự Học Toàn Bộ</title>
+  <title>HandVision Auto-Video Learner AI v8</title>
   <link rel="stylesheet" href="style.css" />
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
@@ -11,26 +11,23 @@
 </head>
 <body>
   <div class="app-container">
-    <!-- Header -->
     <header class="app-header">
       <div class="brand">
         <div class="logo-icon">🤖</div>
         <div>
           <h1>HandVision Auto-Video Learner AI</h1>
-          <span class="badge">Zero-Label Auto-Learning • Nạp Video Là Tự Tách Cụm, Phân Loại & Học Toàn Bộ</span>
+          <span class="badge">Zero-Label Auto-Learning • Nạp Video Tự Tách Cụm & Phân Loại</span>
         </div>
       </div>
 
       <div class="controls">
-        <button id="btn-toggle-face" class="secondary-btn active-toggle">😊 Biểu cảm: BẬT</button>
-        <button id="btn-guide" class="secondary-btn">📖 Bảng ký hiệu</button>
-        <button id="btn-toggle-cam" class="primary-btn">Bật Webcam</button>
+        <button id="btn-toggle-face" type="button" class="secondary-btn active-toggle">😊 Biểu cảm: BẬT</button>
+        <button id="btn-guide" type="button" class="secondary-btn">📖 Bảng ký hiệu</button>
+        <button id="btn-toggle-cam" type="button" class="primary-btn">Bật Webcam</button>
       </div>
     </header>
 
-    <!-- Main Dashboard -->
     <main class="main-grid">
-      <!-- Left: Webcam & Word Builder -->
       <section class="camera-card">
         <div class="canvas-wrapper">
           <video id="input-video" playsinline style="display: none;"></video>
@@ -46,12 +43,11 @@
 
           <div id="camera-placeholder" class="placeholder">
             <div class="placeholder-icon">🎬</div>
-            <p>Chỉ cần kéo thả hoặc chọn <strong>1 hay nhiều file video</strong> bên phải — AI sẽ <strong>tự động phân tích toàn bộ nội dung video</strong> mà không cần gõ nhãn trước!</p>
-            <small>Tự động phát hiện từng phân đoạn cử chỉ tĩnh, chuỗi chuyển động tay, tự gán nhãn hoặc khớp với bảng ký hiệu chuẩn</small>
+            <p>Kéo thả hoặc chọn <strong>1 hay nhiều file video</strong> bên phải để AI tự phân tích, hoặc bật webcam để nhận diện trực tiếp.</p>
+            <small>Hỗ trợ phân đoạn cử chỉ tĩnh, chuỗi chuyển động tay và ghép từ tự động</small>
           </div>
         </div>
 
-        <!-- Word & Sentence Builder Bar -->
         <div class="word-builder">
           <div class="word-header">
             <span>GHÉP TỪ & CÂU TỰ ĐỘNG (Giữ yên 1.1s để nhập)</span>
@@ -61,18 +57,16 @@
           </div>
           <div class="word-display-row">
             <input type="text" id="word-output" placeholder="Chữ cái hoặc ký hiệu nhận diện sẽ hiện ở đây..." readonly />
-            <button id="btn-add-emotion" class="tool-btn" title="Chèn cảm xúc hiện tại">+ Cảm xúc</button>
-            <button id="btn-space" class="tool-btn" title="Thêm dấu cách">Space</button>
-            <button id="btn-backspace" class="tool-btn" title="Xóa 1 ký tự">⌫</button>
-            <button id="btn-speak" class="tool-btn accent" title="Đọc văn bản">🔊 Đọc</button>
-            <button id="btn-clear" class="tool-btn danger" title="Xóa toàn bộ">Xóa</button>
+            <button id="btn-add-emotion" type="button" class="tool-btn" title="Chèn cảm xúc hiện tại">+ Cảm xúc</button>
+            <button id="btn-space" type="button" class="tool-btn" title="Thêm dấu cách">Space</button>
+            <button id="btn-backspace" type="button" class="tool-btn" title="Xóa 1 ký tự">⌫</button>
+            <button id="btn-speak" type="button" class="tool-btn accent" title="Đọc văn bản">🔊 Đọc</button>
+            <button id="btn-clear" type="button" class="tool-btn danger" title="Xóa toàn bộ">Xóa</button>
           </div>
         </div>
       </section>
 
-      <!-- Right: Live Status + 1-Click Auto Video Learner + Brain Memory -->
       <aside class="stats-panel">
-        <!-- Top Row: Live Sign + Face Emotion -->
         <div class="dual-cards">
           <div class="letter-card">
             <span class="label">NHẬN DIỆN WEBCAM</span>
@@ -94,7 +88,6 @@
           </div>
         </div>
 
-        <!-- ZERO-LABEL AUTO VIDEO LEARNER -->
         <div class="video-studio-card">
           <div class="trainer-header">
             <h3>⚡ Tự Học Toàn Bộ Video (Không Cần Nhập Nhãn)</h3>
@@ -102,12 +95,12 @@
           </div>
 
           <div id="drop-zone" class="drop-zone">
-            <label class="drop-label">
+            <label class="drop-label" for="input-video-file">
               <span class="drop-icon">📥</span>
               <strong>Chọn hoặc Kéo Thả Video Vào Đây (.mp4, .webm, .mov)</strong>
-              <small>Hỗ trợ chọn nhiều video cùng lúc • AI tự động chạy và học toàn bộ nội dung ngay lập tức</small>
-              <input type="file" id="input-video-file" accept="video/*" multiple hidden />
+              <small>Hỗ trợ chọn nhiều video cùng lúc • AI tự động quét và lưu mẫu</small>
             </label>
+            <input type="file" id="input-video-file" accept="video/*" multiple hidden />
           </div>
 
           <div id="auto-learn-panel" class="video-player-box hidden">
@@ -121,7 +114,6 @@
           </div>
         </div>
 
-        <!-- BRAIN MEMORY MANAGER (CLICK CHIP TO RENAME INSTANTLY) -->
         <div class="trainer-card">
           <div class="trainer-header">
             <h3>🧠 Kiến Thức AI Đã Tự Học (Bấm vào thẻ để đổi tên)</h3>
@@ -129,31 +121,29 @@
           </div>
 
           <div id="learned-pills-box" class="learned-pills-box">
-            <small class="muted-text">Chưa có dữ liệu. Nạp bất kỳ video nào ở trên để AI tự học!</small>
+            <small class="muted-text">Chưa có dữ liệu. Nạp video ở trên để AI tự học.</small>
           </div>
 
           <div class="trainer-actions">
-            <button id="btn-export-data" class="secondary-btn small">💾 Xuất Não JSON</button>
-            <label class="secondary-btn small file-label">
+            <button id="btn-export-data" type="button" class="secondary-btn small">💾 Xuất Não JSON</button>
+            <label class="secondary-btn small file-label" for="input-import-data">
               📂 Nạp Não JSON
-              <input type="file" id="input-import-data" accept=".json" hidden />
             </label>
-            <button id="btn-reset-samples" class="secondary-btn small danger-text">🗑️ Xóa hết</button>
+            <input type="file" id="input-import-data" accept=".json" hidden />
+            <button id="btn-reset-samples" type="button" class="secondary-btn small danger-text">🗑️ Xóa hết</button>
           </div>
         </div>
       </aside>
     </main>
   </div>
 
-  <!-- Toast -->
   <div id="learn-toast" class="learn-toast hidden">✅ Đã tự học xong!</div>
 
-  <!-- Modal Bảng hướng dẫn -->
   <div id="guide-modal" class="modal hidden">
     <div class="modal-content">
       <div class="modal-header">
-        <h2>Bảng Ký Hiệu Chuẩn & Cơ Chế Tự Phân Cụm Từ Video</h2>
-        <button id="btn-close-guide" class="close-btn">✕</button>
+        <h2>Bảng Ký Hiệu Chuẩn A–Z</h2>
+        <button id="btn-close-guide" type="button" class="close-btn">✕</button>
       </div>
       <div id="alphabet-grid" class="alphabet-grid"></div>
     </div>
