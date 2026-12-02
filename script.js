@@ -122,7 +122,7 @@ guideModal.addEventListener('click', (e) => {
 // =========================================================================
 // BỘ NÃO LƯU VĨNH VIỄN (v8 - PHÂN TÍCH ĐỘ DUỖI & GÓC KHỚP CHÍNH XÁC HƠN)
 // =========================================================================
-const STORAGE_KEY = 'handvision_autovideo_brain_v8';
+const STORAGE_KEY = 'handvision_autovideo_brain_v10';
 let brainData = {
   staticSamples: [],
   motionSamples: [],
@@ -142,7 +142,7 @@ function saveBrain() {
   } catch (e) {
     console.warn(e);
   }
-  const req = indexedDB.open('HandVisionAutoVideoBrainDB_v8', 1);
+  const req = indexedDB.open('HandVisionAutoVideoBrainDB_v10', 1);
   req.onupgradeneeded = (e) => {
     const db = e.target.result;
     if (!db.objectStoreNames.contains('brain')) db.createObjectStore('brain');
@@ -156,7 +156,7 @@ function saveBrain() {
 }
 
 function loadBrain() {
-  const req = indexedDB.open('HandVisionAutoVideoBrainDB_v8', 1);
+  const req = indexedDB.open('HandVisionAutoVideoBrainDB_v10', 1);
   req.onupgradeneeded = (e) => {
     const db = e.target.result;
     if (!db.objectStoreNames.contains('brain')) db.createObjectStore('brain');
@@ -183,6 +183,7 @@ function loadBrain() {
         }
       }
       renderBrainSummary();
+      runMlpTrainingAndUpdateUI(false);
     };
   };
 }
@@ -266,7 +267,7 @@ btnExportData.addEventListener('click', () => {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'handvision-brain-v8.json';
+  a.download = 'handvision-brain-v14.json';
   a.click();
   URL.revokeObjectURL(url);
 });
@@ -281,7 +282,8 @@ inputImportData.addEventListener('change', (e) => {
       brainData.staticSamples = brainData.staticSamples.concat(parsed.staticSamples || []);
       brainData.motionSamples = brainData.motionSamples.concat(parsed.motionSamples || []);
       saveBrain();
-      showToast('📂 Đã nạp não bộ JSON!');
+      runMlpTrainingAndUpdateUI(false);
+      showToast('📂 Đã nạp não bộ JSON & cập nhật MLP!');
     } catch {
       alert('File JSON không hợp lệ!');
     }
@@ -611,6 +613,7 @@ function classifyBuiltInLetter(lm) {
 
 function extractStaticVector(landmarks) {
   const wrist = landmarks[0];
+  const palmRef = dist2D(landmarks[0], landmarks[9]) || 0.12;
   let maxDist = 0;
   const rel = landmarks.map((lm) => {
     const dx = lm.x - wrist.x;
@@ -620,7 +623,7 @@ function extractStaticVector(landmarks) {
     if (d > maxDist) maxDist = d;
     return [dx, dy, dz];
   });
-  const scale = maxDist || 1;
+  const scale = maxDist || palmRef || 1;
   const coords = rel.flat().map((v) => v / scale);
 
   const joints = [
@@ -631,8 +634,233 @@ function extractStaticVector(landmarks) {
     [17, 18, 19], [18, 19, 20]
   ];
   const angles = joints.map(([i, j, k]) => computeAngle(landmarks[i], landmarks[j], landmarks[k]) * 1.5);
-  return coords.concat(angles);
+
+  const palmCenter = landmarks[9];
+  const dPalmTips = [4, 8, 12, 16, 20].map((idx) => dist2D(palmCenter, landmarks[idx]) / palmRef);
+  const dThumbTips = [8, 12, 16, 20].map((idx) => dist2D(landmarks[4], landmarks[idx]) / palmRef);
+  const dSpreads = [
+    dist2D(landmarks[8], landmarks[12]) / palmRef,
+    dist2D(landmarks[12], landmarks[16]) / palmRef,
+    dist2D(landmarks[16], landmarks[20]) / palmRef
+  ];
+
+  return coords.concat(angles, dPalmTips, dThumbTips, dSpreads);
 }
+
+function cosineSimilarity(a, b) {
+  const len = Math.min(a.length, b.length);
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < len; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  const denom = Math.sqrt(na) * Math.sqrt(nb) || 1e-6;
+  return dot / denom;
+}
+
+const HandSignMLP = {
+  inputDim: 85,
+  hiddenDim: 48,
+  labels: [],
+  w1: null,
+  b1: null,
+  w2: null,
+  b2: null,
+  lastAccuracy: null,
+
+  _randMatrix(rows, cols, scale = 0.08) {
+    const m = new Array(rows);
+    for (let r = 0; r < rows; r++) {
+      const row = new Float32Array(cols);
+      for (let c = 0; c < cols; c++) {
+        row[c] = (Math.random() * 2 - 1) * scale;
+      }
+      m[r] = row;
+    }
+    return m;
+  },
+
+  initArchitecture(labelList) {
+    this.labels = [...labelList];
+    const outDim = Math.max(1, this.labels.length);
+    const s1 = Math.sqrt(2 / (this.inputDim + this.hiddenDim));
+    const s2 = Math.sqrt(2 / (this.hiddenDim + outDim));
+    this.w1 = this._randMatrix(this.hiddenDim, this.inputDim, s1);
+    this.b1 = new Float32Array(this.hiddenDim);
+    this.w2 = this._randMatrix(outDim, this.hiddenDim, s2);
+    this.b2 = new Float32Array(outDim);
+  },
+
+  _normalizeVec(vec) {
+    const out = new Float32Array(this.inputDim);
+    for (let i = 0; i < this.inputDim; i++) {
+      const v = i < vec.length && Number.isFinite(vec[i]) ? vec[i] : 0;
+      out[i] = Math.max(-5, Math.min(5, v));
+    }
+    return out;
+  },
+
+  forward(vec) {
+    if (!this.w1 || !this.w2 || this.labels.length === 0) return null;
+    const x = this._normalizeVec(vec);
+    const h = new Float32Array(this.hiddenDim);
+    for (let j = 0; j < this.hiddenDim; j++) {
+      let sum = this.b1[j];
+      const row = this.w1[j];
+      for (let i = 0; i < this.inputDim; i++) sum += row[i] * x[i];
+      h[j] = Math.tanh(sum);
+    }
+
+    const outDim = this.labels.length;
+    const logits = new Float32Array(outDim);
+    let maxLogit = -Infinity;
+    for (let k = 0; k < outDim; k++) {
+      let sum = this.b2[k];
+      const row = this.w2[k];
+      for (let j = 0; j < this.hiddenDim; j++) sum += row[j] * h[j];
+      logits[k] = sum;
+      if (sum > maxLogit) maxLogit = sum;
+    }
+
+    let expSum = 0;
+    const probs = new Float32Array(outDim);
+    for (let k = 0; k < outDim; k++) {
+      const e = Math.exp(logits[k] - maxLogit);
+      probs[k] = e;
+      expSum += e;
+    }
+    for (let k = 0; k < outDim; k++) probs[k] /= expSum || 1;
+    return { x, h, probs };
+  },
+
+  trainFromSamples(samples, epochs = 26, lr = 0.025) {
+    if (!samples || samples.length < 2) return null;
+    const uniqueLabels = [...new Set(samples.map((s) => s.label).filter(Boolean))];
+    if (uniqueLabels.length < 2) return null;
+
+    this.initArchitecture(uniqueLabels);
+    const labelToIdx = {};
+    uniqueLabels.forEach((lbl, idx) => { labelToIdx[lbl] = idx; });
+
+    const outDim = uniqueLabels.length;
+    const dataset = samples.map((s) => ({ vec: s.vector, target: labelToIdx[s.label] }));
+
+    for (let ep = 0; ep < epochs; ep++) {
+      for (let i = dataset.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = dataset[i];
+        dataset[i] = dataset[j];
+        dataset[j] = tmp;
+      }
+
+      for (const item of dataset) {
+        const fwd = this.forward(item.vec);
+        if (!fwd) continue;
+        const { x, h, probs } = fwd;
+
+        const dLogits = new Float32Array(outDim);
+        for (let k = 0; k < outDim; k++) {
+          dLogits[k] = probs[k] - (k === item.target ? 1 : 0);
+        }
+
+        const dHidden = new Float32Array(this.hiddenDim);
+        for (let j = 0; j < this.hiddenDim; j++) {
+          let err = 0;
+          for (let k = 0; k < outDim; k++) {
+            err += this.w2[k][j] * dLogits[k];
+            this.w2[k][j] -= lr * dLogits[k] * h[j];
+          }
+          dHidden[j] = err * (1 - h[j] * h[j]);
+          this.b1[j] -= lr * dHidden[j];
+        }
+
+        for (let k = 0; k < outDim; k++) {
+          this.b2[k] -= lr * dLogits[k];
+        }
+
+        for (let j = 0; j < this.hiddenDim; j++) {
+          const dh = dHidden[j];
+          if (Math.abs(dh) < 1e-7) continue;
+          const row = this.w1[j];
+          for (let i = 0; i < this.inputDim; i++) {
+            row[i] -= lr * dh * x[i];
+          }
+        }
+      }
+    }
+
+    let correct = 0;
+    for (const item of dataset) {
+      const fwd = this.forward(item.vec);
+      if (!fwd) continue;
+      let bestIdx = 0;
+      for (let k = 1; k < outDim; k++) {
+        if (fwd.probs[k] > fwd.probs[bestIdx]) bestIdx = k;
+      }
+      if (bestIdx === item.target) correct++;
+    }
+
+    this.lastAccuracy = Math.round((correct / dataset.length) * 100);
+    return {
+      accuracy: this.lastAccuracy,
+      classes: uniqueLabels.length,
+      samples: dataset.length
+    };
+  },
+
+  predict(vec) {
+    const fwd = this.forward(vec);
+    if (!fwd || !fwd.probs || fwd.probs.length === 0) return null;
+    let bestIdx = 0;
+    for (let k = 1; k < fwd.probs.length; k++) {
+      if (fwd.probs[k] > fwd.probs[bestIdx]) bestIdx = k;
+    }
+    return {
+      label: this.labels[bestIdx],
+      confidence: Math.round(fwd.probs[bestIdx] * 100)
+    };
+  }
+};
+
+let currentAiMode = 'hybrid';
+const aiModelModeSelect = document.getElementById('ai-model-mode');
+const btnTrainMlpNow = document.getElementById('btn-train-mlp-now');
+const mlpMetricsPill = document.getElementById('mlp-metrics-pill');
+const aiEngineLog = document.getElementById('ai-engine-log');
+
+function runMlpTrainingAndUpdateUI(notify = false) {
+  const stats = HandSignMLP.trainFromSamples(brainData.staticSamples, 28, 0.025);
+  if (!stats) {
+    if (mlpMetricsPill) mlpMetricsPill.textContent = 'MLP: cần ≥ 2 nhãn mẫu';
+    if (notify) showToast('⚠️ Cần ít nhất 2 nhãn ký hiệu đã lưu để huấn luyện MLP');
+    return null;
+  }
+  if (mlpMetricsPill) {
+    mlpMetricsPill.textContent = `MLP: ${stats.accuracy}% (${stats.classes} nhãn)`;
+  }
+  if (aiEngineLog) {
+    aiEngineLog.innerHTML = `<strong>MLP đã cập nhật:</strong> Độ khớp tập mẫu <em>${stats.accuracy}%</em> trên <em>${stats.samples}</em> mẫu thuộc <em>${stats.classes}</em> nhãn ký hiệu.`;
+  }
+  if (notify) {
+    showToast(`🤖 Đã huấn luyện MLP xong (${stats.accuracy}% khớp mẫu)!`);
+  }
+  return stats;
+}
+
+if (aiModelModeSelect) {
+  aiModelModeSelect.addEventListener('change', (e) => {
+    currentAiMode = e.target.value || 'hybrid';
+    showToast(`🤖 Chế độ AI: ${currentAiMode.toUpperCase()}`);
+  });
+}
+
+if (btnTrainMlpNow) {
+  btnTrainMlpNow.addEventListener('click', () => {
+    runMlpTrainingAndUpdateUI(true);
+  });
+}
+
 
 function normalizeTrajectory(rawPoints, targetLen = 16) {
   if (!rawPoints || rawPoints.length < 4) return null;
@@ -800,8 +1028,9 @@ async function autoLearnFromVideoFiles(files) {
     videoLearnLog.textContent = `✅ Hoàn tất "${file.name}": AI tự trích xuất ${stats.staticAdded} mẫu tĩnh & ${stats.motionAdded} quỹ đạo động!`;
   }
 
+  runMlpTrainingAndUpdateUI(false);
   videoStatusBadge.textContent = '✅ Đã tự học xong!';
-  showToast('🎉 AI đã tự học xong toàn bộ nội dung video!');
+  showToast('🎉 AI đã tự học xong toàn bộ nội dung video & cập nhật MLP!');
 }
 
 function segmentAndLearnTimeline(timeline, fileHintName) {
@@ -862,6 +1091,7 @@ function segmentAndLearnTimeline(timeline, fileHintName) {
       }
       brainData.motionSamples.push({ label: matchedMotionLabel, trajectory: traj });
       motionAdded++;
+      return; // Tránh tạo trùng 2 thẻ (vừa tĩnh vừa động) cho cùng một phân đoạn
     }
 
     const midItem = seg[Math.floor(seg.length / 2)];
@@ -929,31 +1159,70 @@ function matchLearnedBrain(staticVec, currentTraj, ruleLetter) {
     }
   }
 
-  // 2. Khớp mẫu tĩnh đã học CHỈ khi khoảng cách thật sự gần (< 1.15) và không mâu thuẫn nặng với chữ cái chuẩn
+  // 2. Khớp mẫu tĩnh nâng cao (KNN Euclidean + Cosine + Neural MLP)
   if (staticVec && brainData.staticSamples.length > 0) {
+    const mlpPred = HandSignMLP.predict(staticVec);
+
     const sScored = brainData.staticSamples
-      .map((s) => ({ label: s.label, dist: euclideanDistance(staticVec, s.vector) }))
+      .map((s) => {
+        const dist = euclideanDistance(staticVec, s.vector);
+        const sim = cosineSimilarity(staticVec, s.vector);
+        return { label: s.label, dist, sim };
+      })
       .sort((a, b) => a.dist - b.dist);
 
-    if (sScored[0].dist < 0.85) {
-      const topK = sScored.slice(0, Math.min(5, sScored.length));
-      const votes = {};
-      let totalW = 0;
-      topK.forEach((item) => {
-        const w = 1 / (item.dist * item.dist + 0.02);
-        votes[item.label] = (votes[item.label] || 0) + w;
-        totalW += w;
-      });
-      const [bestLabel, bestW] = Object.entries(votes).sort((a, b) => b[1] - a[1])[0];
-      const conf = Math.min(99, Math.round((bestW / (totalW || 1)) * 100));
+    const topK = sScored.slice(0, Math.min(5, sScored.length));
+    const votes = {};
+    let totalW = 0;
+    topK.forEach((item) => {
+      const cosBoost = Math.max(0.2, item.sim);
+      const w = (1 / (item.dist * item.dist + 0.02)) * cosBoost;
+      votes[item.label] = (votes[item.label] || 0) + w;
+      totalW += w;
+    });
+    const [metricLabel, bestW] = Object.entries(votes).sort((a, b) => b[1] - a[1])[0];
+    const metricConf = Math.min(99, Math.round((bestW / (totalW || 1)) * 100));
+    const metricValid = sScored[0].dist < 1.05 && metricConf >= 70;
 
-      if (bestLabel.startsWith('KY_HIEU_') && ruleLetter && ruleLetter !== '?') {
+    if (currentAiMode === 'mlp' && mlpPred && mlpPred.confidence >= 68) {
+      return {
+        token: mlpPred.label,
+        isMotion: false,
+        confidence: mlpPred.confidence,
+        engine: 'MLP'
+      };
+    }
+
+    if (currentAiMode === 'metric' && metricValid) {
+      if (metricLabel.startsWith('KY_HIEU_') && ruleLetter && ruleLetter !== '?') return null;
+      return {
+        token: metricLabel,
+        isMotion: false,
+        confidence: metricConf,
+        engine: 'Metric+Cos'
+      };
+    }
+
+    if (mlpPred && mlpPred.confidence >= 76 && (!metricValid || metricLabel === mlpPred.label)) {
+      if (mlpPred.label.startsWith('KY_HIEU_') && ruleLetter && ruleLetter !== '?') return null;
+      return {
+        token: mlpPred.label,
+        isMotion: false,
+        confidence: mlpPred.confidence,
+        engine: 'Hybrid MLP'
+      };
+    }
+
+    if (metricValid) {
+      if (metricLabel.startsWith('KY_HIEU_') && ruleLetter && ruleLetter !== '?') {
         return null;
       }
-
-      if (conf >= 72) {
-        return { token: bestLabel, isMotion: false, confidence: conf };
-      }
+      return {
+        token: metricLabel,
+        isMotion: false,
+        confidence: metricConf,
+        engine: 'Hybrid KNN'
+      };
     }
   }
 
@@ -1141,7 +1410,7 @@ function smooth(tok) {
 let stableToken = '';
 let stableStart = 0;
 let committed = false;
-const HOLD_MS = 1100;
+let HOLD_MS = 1100;
 let currentEmotionName = 'Bình thường';
 
 btnAddEmotion.addEventListener('click', () => {
@@ -1223,7 +1492,7 @@ function renderFrame() {
     } else if (learned) {
       rawToken = learned.token;
       isMotionOrPhrase = learned.token.length > 1;
-      srcLabel = `Mẫu đã học • ${learned.confidence}%`;
+      srcLabel = `${learned.engine || 'AI đã học'} • ${learned.confidence}%`;
     } else {
       rawToken = '?';
       srcLabel = 'Chưa rõ dáng tay — giữ thẳng ngón';
@@ -1262,4 +1531,1041 @@ function renderFrame() {
   }
 
   canvasCtx.restore();
+}
+
+
+
+
+// =========================================================================
+// 1. NHẬN DIỆN GIỌNG NÓI TIẾNG VIỆT LIÊN TỤC (VOICE-TO-TEXT + TỰ ĐỘNG DẤU)
+// =========================================================================
+const btnVoiceInput = document.getElementById('btn-voice-input');
+const voiceLivePill = document.getElementById('voice-live-pill');
+const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+let speechRecognizer = null;
+let isListeningVoice = false;
+
+function insertTextAtCursor(inputEl, textToInsert) {
+  if (!inputEl || !textToInsert) return;
+  const start = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : inputEl.value.length;
+  const end = typeof inputEl.selectionEnd === 'number' ? inputEl.selectionEnd : inputEl.value.length;
+  const before = inputEl.value.slice(0, start);
+  const after = inputEl.value.slice(end);
+  const needLeadingSpace = before.length > 0 && !/\s$/.test(before) && !/^[,.;:!?]/.test(textToInsert);
+  const finalChunk = (needLeadingSpace ? ' ' : '') + textToInsert;
+  inputEl.value = before + finalChunk + after;
+  const newPos = before.length + finalChunk.length;
+  inputEl.focus();
+  if (typeof inputEl.setSelectionRange === 'function') {
+    inputEl.setSelectionRange(newPos, newPos);
+  }
+}
+
+if (btnVoiceInput) {
+  if (!SpeechRecognitionCtor) {
+    btnVoiceInput.addEventListener('click', () => {
+      alert('Trình duyệt hiện tại không hỗ trợ nhận diện giọng nói. Hãy dùng Google Chrome hoặc Microsoft Edge.');
+    });
+  } else {
+    speechRecognizer = new SpeechRecognitionCtor();
+    speechRecognizer.lang = 'vi-VN';
+    speechRecognizer.interimResults = true;
+    speechRecognizer.continuous = false;
+    speechRecognizer.maxAlternatives = 1;
+
+    speechRecognizer.onstart = () => {
+      isListeningVoice = true;
+      btnVoiceInput.classList.add('listening');
+      btnVoiceInput.textContent = '🛑 Dừng nghe';
+      if (voiceLivePill) {
+        voiceLivePill.classList.remove('hidden');
+        voiceLivePill.textContent = '🎤 Đang nghe tiếng Việt...';
+      }
+    };
+
+    speechRecognizer.onresult = (event) => {
+      let interimText = '';
+      let finalText = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const transcript = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalText += transcript;
+        } else {
+          interimText += transcript;
+        }
+      }
+      if (voiceLivePill && interimText) {
+        voiceLivePill.textContent = `🎤 "${interimText.trim()}"`;
+      }
+      if (finalText.trim()) {
+        insertTextAtCursor(wordOutputEl, finalText.trim() + ' ');
+        showToast(`🎤 Đã nhận diện giọng nói: "${finalText.trim()}"`);
+      }
+    };
+
+    speechRecognizer.onerror = () => {
+      showToast('⚠️ Không nghe rõ hoặc chưa cấp quyền micro');
+    };
+
+    speechRecognizer.onend = () => {
+      isListeningVoice = false;
+      btnVoiceInput.classList.remove('listening');
+      btnVoiceInput.textContent = '🎤 Nói';
+      if (voiceLivePill) voiceLivePill.classList.add('hidden');
+    };
+
+    btnVoiceInput.addEventListener('click', () => {
+      if (isListeningVoice) {
+        speechRecognizer.stop();
+      } else {
+        try {
+          speechRecognizer.start();
+        } catch (e) {
+          console.warn(e);
+        }
+      }
+    });
+  }
+}
+
+// =========================================================================
+// 2. BẢNG VẼ TIẾNG VIỆT HỢP NHẤT (29 CHỮ CÁI + DẤU THANH + CÂU NHIỀU TỪ)
+// =========================================================================
+const VN_ALPHABET = [
+  'A', 'Ă', 'Â', 'B', 'C', 'D', 'Đ', 'E', 'Ê', 'G',
+  'H', 'I', 'K', 'L', 'M', 'N', 'O', 'Ô', 'Ơ', 'P',
+  'Q', 'R', 'S', 'T', 'U', 'Ư', 'V', 'X', 'Y'
+];
+
+const btnDrawPad = document.getElementById('btn-draw-pad');
+const drawModal = document.getElementById('draw-modal');
+const btnCloseDraw = document.getElementById('btn-close-draw');
+const btnDrawUndo = document.getElementById('btn-draw-undo');
+const btnDrawSpace = document.getElementById('btn-draw-space');
+const btnDrawClear = document.getElementById('btn-draw-clear');
+const btnDrawCommit = document.getElementById('btn-draw-commit');
+const drawCanvas = document.getElementById('draw-pad-canvas');
+const drawStatusBadge = document.getElementById('draw-guess-badge');
+const vnAlphabetGrid = document.getElementById('vn-alphabet-buttons');
+
+let drawStrokes = []; // { pts: [{x,y}], isSpace: boolean }
+let activeStroke = null;
+let isDrawingPad = false;
+
+const TONE_MAP = {
+  acute: {
+    a: 'á', ă: 'ắ', â: 'ấ', e: 'é', ê: 'ế', i: 'í', o: 'ó', ô: 'ố', ơ: 'ớ', u: 'ú', ư: 'ứ', y: 'ý',
+    A: 'Á', Ă: 'Ắ', Â: 'Ấ', E: 'É', Ê: 'Ế', I: 'Í', O: 'Ó', Ô: 'Ố', Ơ: 'Ớ', U: 'Ú', Ư: 'Ứ', Y: 'Ý'
+  },
+  grave: {
+    a: 'à', ă: 'ằ', â: 'ầ', e: 'è', ê: 'ề', i: 'ì', o: 'ò', ô: 'ồ', ơ: 'ờ', u: 'ù', ư: 'ừ', y: 'ỳ',
+    A: 'À', Ă: 'Ằ', Â: 'Ầ', E: 'È', Ê: 'Ề', I: 'Ì', O: 'Ò', Ô: 'Ồ', Ơ: 'Ờ', U: 'Ù', Ư: 'Ừ', Y: 'Ỳ'
+  },
+  hook: {
+    a: 'ả', ă: 'ẳ', â: 'ẩ', e: 'ẻ', ê: 'ể', i: 'ỉ', o: 'ỏ', ô: 'ổ', ơ: 'ở', u: 'ủ', ư: 'ử', y: 'ỷ',
+    A: 'Ả', Ă: 'Ẳ', Â: 'Ẩ', E: 'Ẻ', Ê: 'Ể', I: 'Ỉ', O: 'Ỏ', Ô: 'Ổ', Ơ: 'Ở', U: 'Ủ', Ư: 'Ử', Y: 'Ỷ'
+  },
+  tilde: {
+    a: 'ã', ă: 'ẵ', â: 'ẫ', e: 'ẽ', ê: 'ễ', i: 'ĩ', o: 'õ', ô: 'ỗ', ơ: 'ỡ', u: 'ũ', ư: 'ữ', y: 'ỹ',
+    A: 'Ã', Ă: 'Ẵ', Â: 'Ẫ', E: 'Ẽ', Ê: 'Ễ', I: 'Ĩ', O: 'Õ', Ô: 'Ỗ', Ơ: 'Ỡ', U: 'Ũ', Ư: 'Ữ', Y: 'Ỹ'
+  },
+  dot: {
+    a: 'ạ', ă: 'ặ', â: 'ậ', e: 'ẹ', ê: 'ệ', i: 'ị', o: 'ọ', ô: 'ộ', ơ: 'ợ', u: 'ụ', ư: 'ự', y: 'ỵ',
+    A: 'Ạ', Ă: 'Ặ', Â: 'Ậ', E: 'Ẹ', Ê: 'Ệ', I: 'Ị', O: 'Ọ', Ô: 'Ộ', Ơ: 'Ợ', U: 'Ụ', Ư: 'Ự', Y: 'Ỵ'
+  },
+  hat: {
+    a: 'â', e: 'ê', o: 'ô', A: 'Â', E: 'Ê', O: 'Ô'
+  },
+  breve: {
+    a: 'ă', A: 'Ă'
+  },
+  horn: {
+    o: 'ơ', u: 'ư', O: 'Ơ', U: 'Ư'
+  },
+  strokeD: {
+    d: 'đ', D: 'Đ'
+  }
+};
+
+function applyDiacriticToWordOutput(key) {
+  const val = wordOutputEl.value || '';
+  const trimmed = val.replace(/\s+$/, '');
+  if (!trimmed) {
+    showToast('⚠️ Hãy nhập hoặc vẽ một chữ cái trước khi gắn dấu');
+    return false;
+  }
+  const lastCh = trimmed[trimmed.length - 1];
+  const mapped = TONE_MAP[key] && TONE_MAP[key][lastCh];
+  if (!mapped) {
+    showToast(`⚠️ Không thể gắn dấu này cho "${lastCh}"`);
+    return false;
+  }
+  const spaces = val.slice(trimmed.length);
+  wordOutputEl.value = trimmed.slice(0, -1) + mapped + spaces;
+  showToast(`✍️ Đã chuyển "${lastCh}" → "${mapped}"`);
+  return true;
+}
+
+if (vnAlphabetGrid) {
+  vnAlphabetGrid.innerHTML = '';
+  VN_ALPHABET.forEach((ch) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'vn-char-btn';
+    btn.textContent = ch;
+    btn.addEventListener('click', () => {
+      wordOutputEl.value += ch;
+      showToast(`✍️ Đã thêm "${ch}"`);
+    });
+    vnAlphabetGrid.appendChild(btn);
+  });
+}
+
+function getStrokeBBox(pts) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let pathLen = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+    if (i > 0) pathLen += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y);
+  }
+  return {
+    minX, minY, maxX, maxY,
+    w: Math.max(1, maxX - minX),
+    h: Math.max(1, maxY - minY),
+    cx: (minX + maxX) / 2,
+    cy: (minY + maxY) / 2,
+    pathLen
+  };
+}
+
+// Gom nét theo khoảng cách ngang + dấu cách chủ động -> nhận diện cả chữ đơn lẻ lẫn nhiều từ / câu
+function segmentStrokesIntoGroups(strokes) {
+  const groups = [];
+  let current = [];
+
+  for (const s of strokes) {
+    if (s.isSpace) {
+      if (current.length > 0) {
+        groups.push({ type: 'cluster', strokes: current });
+        current = [];
+      }
+      groups.push({ type: 'space' });
+      continue;
+    }
+    if (!s.pts || s.pts.length < 2) continue;
+
+    const box = getStrokeBBox(s.pts);
+    if (current.length === 0) {
+      current.push({ pts: s.pts, box });
+    } else {
+      const prevMaxX = Math.max(...current.map((c) => c.box.maxX));
+      const prevMinX = Math.min(...current.map((c) => c.box.minX));
+      const prevMaxY = Math.max(...current.map((c) => c.box.maxY));
+      const prevMinY = Math.min(...current.map((c) => c.box.minY));
+      const prevH = Math.max(24, prevMaxY - prevMinY);
+
+      const gapX = box.minX - prevMaxX;
+      // Nếu nét mới nằm phía trên/dưới hoặc chồng theo trục X (như dấu mũ ^, dấu sắc/huyền, gạch ngang Đ, nét thứ 2 của A/E/H/T) -> gộp chung 1 chữ
+      const isOverlappingX = box.cx >= prevMinX - 18 && box.cx <= prevMaxX + 18;
+      if (!isOverlappingX && gapX > prevH * 0.55) {
+        groups.push({ type: 'cluster', strokes: current });
+        current = [{ pts: s.pts, box }];
+      } else {
+        current.push({ pts: s.pts, box });
+      }
+    }
+  }
+  if (current.length > 0) groups.push({ type: 'cluster', strokes: current });
+  return groups;
+}
+
+function classifyVietnameseCluster(clusterStrokes) {
+  const allPts = clusterStrokes.flatMap((c) => c.pts);
+  if (allPts.length < 3) return null;
+  const box = getStrokeBBox(allPts);
+  const first = clusterStrokes[0].pts[0];
+  const lastStroke = clusterStrokes[clusterStrokes.length - 1].pts;
+  const last = lastStroke[lastStroke.length - 1];
+  const dx = last.x - first.x;
+  const dy = last.y - first.y;
+  const ratioWH = box.w / box.h;
+
+  // 1 nét đơn: dấu thanh hoặc chữ đơn nét
+  if (clusterStrokes.length === 1) {
+    if (box.w < 36 && box.h < 36 && box.pathLen < 50) {
+      return { kind: 'diacritic', key: 'dot', text: '.', label: 'Dấu nặng (.)' };
+    }
+    if (box.w > box.h * 2.1 && Math.abs(dy) < 22) {
+      return { kind: 'diacritic', key: 'strokeD', text: '-', label: 'Gạch ngang (Đ / -)' };
+    }
+    if (dx > 14 && dy < -14 && box.w > 16 && box.h > 14 && box.h < 75) {
+      return { kind: 'diacritic', key: 'acute', text: '´', label: 'Dấu sắc (´)' };
+    }
+    if (dx > 14 && dy > 14 && box.w > 16 && box.h > 14 && box.h < 75) {
+      return { kind: 'diacritic', key: 'grave', text: '`', label: 'Dấu huyền (`)' };
+    }
+    if (ratioWH < 0.38 && box.h >= 55) {
+      return { kind: 'char', text: 'I', label: 'I' };
+    }
+    const closeDist = Math.hypot(last.x - first.x, last.y - first.y);
+    if (Math.abs(ratioWH - 1) < 0.38 && closeDist < Math.min(box.w, box.h) * 0.45) {
+      return { kind: 'char', text: 'O', label: 'O' };
+    }
+    if (ratioWH >= 0.45 && ratioWH <= 0.9 && first.x > box.maxX - box.w * 0.35 && last.x > box.maxX - box.w * 0.35) {
+      return { kind: 'char', text: 'C', label: 'C' };
+    }
+    if (ratioWH >= 0.45 && ratioWH <= 0.95 && first.y > box.maxY - box.h * 0.28 && last.y < box.minY + box.h * 0.32 && dy < -30) {
+      return { kind: 'char', text: 'U', label: 'U' };
+    }
+    if (ratioWH >= 0.45 && ratioWH <= 0.95 && first.y > box.maxY - box.h * 0.25 && last.x > box.maxX - box.w * 0.35) {
+      return { kind: 'char', text: 'L', label: 'L' };
+    }
+    if (ratioWH >= 0.5 && ratioWH <= 1.1 && first.y < box.minY + box.h * 0.25 && last.y < box.minY + box.h * 0.25 && box.cy > box.minY + box.h * 0.45) {
+      return { kind: 'char', text: 'V', label: 'V' };
+    }
+  }
+
+  // Cụm 2 nét: phân biệt Đ, Ô, Â, Ê, Ơ, Ư, A, T, H, X
+  if (clusterStrokes.length === 2) {
+    const b0 = clusterStrokes[0].box;
+    const b1 = clusterStrokes[1].box;
+    // Nét 2 nằm phía trên nét 1 (dấu mũ ^ hoặc trăng khuyết ă)
+    if (b1.cy < b0.minY + b0.h * 0.25 && b1.h < b0.h * 0.45) {
+      const base = classifyVietnameseCluster([clusterStrokes[0]]);
+      if (base && base.text === 'O') return { kind: 'char', text: 'Ô', label: 'Ô' };
+      if (base && base.text === 'A') return { kind: 'char', text: 'Â', label: 'Â' };
+      if (base && base.text === 'E') return { kind: 'char', text: 'Ê', label: 'Ê' };
+    }
+    // Nét 2 gạch ngang qua giữa thân chữ D -> Đ
+    if (b1.w > b1.h * 1.8 && Math.abs(b1.cy - b0.cy) < b0.h * 0.28) {
+      return { kind: 'char', text: 'Đ', label: 'Đ' };
+    }
+    // Nét 2 móc nhỏ ở góc phải trên (Ơ hoặc Ư)
+    if (b1.cx > b0.maxX - b0.w * 0.25 && b1.cy < b0.minY + b0.h * 0.35 && b1.w < b0.w * 0.45) {
+      const base = classifyVietnameseCluster([clusterStrokes[0]]);
+      if (base && base.text === 'O') return { kind: 'char', text: 'Ơ', label: 'Ơ' };
+      if (base && base.text === 'U') return { kind: 'char', text: 'Ư', label: 'Ư' };
+    }
+    // Chữ T (1 nét dọc + 1 nét ngang ở đỉnh)
+    if (b1.w > b1.h * 1.6 && b1.cy < b0.minY + b0.h * 0.25) {
+      return { kind: 'char', text: 'T', label: 'T' };
+    }
+  }
+
+  // Cụm 3 nét: A, Â, H, E, N, M
+  if (clusterStrokes.length === 3) {
+    const b2 = clusterStrokes[2].box;
+    const b0 = clusterStrokes[0].box;
+    if (b2.cy < b0.minY + b0.h * 0.2 && b2.h < b0.h * 0.4) {
+      return { kind: 'char', text: 'Â', label: 'Â' };
+    }
+    if (b2.w > b2.h * 1.5 && Math.abs(b2.cy - b0.cy) < b0.h * 0.3) {
+      return { kind: 'char', text: 'A', label: 'A' };
+    }
+  }
+
+  return { kind: 'unknown', text: '', label: `${clusterStrokes.length} nét` };
+}
+
+function analyzeCurrentDrawing() {
+  const groups = segmentStrokesIntoGroups(drawStrokes);
+  if (groups.length === 0) {
+    if (drawStatusBadge) drawStatusBadge.textContent = 'Chưa có nét vẽ';
+    return { recognizedText: '', singleDiacritic: null, clusterCount: 0 };
+  }
+
+  // Nếu chỉ có 1 cụm duy nhất và đó là dấu thanh/dấu phụ
+  if (groups.length === 1 && groups[0].type === 'cluster') {
+    const single = classifyVietnameseCluster(groups[0].strokes);
+    if (single && single.kind === 'diacritic') {
+      if (drawStatusBadge) drawStatusBadge.textContent = `Nhận diện: ${single.label}`;
+      return { recognizedText: '', singleDiacritic: single, clusterCount: 1 };
+    }
+  }
+
+  let out = '';
+  let clusterCount = 0;
+  for (const g of groups) {
+    if (g.type === 'space') {
+      if (!out.endsWith(' ')) out += ' ';
+      continue;
+    }
+    clusterCount++;
+    const res = classifyVietnameseCluster(g.strokes);
+    if (res && res.kind === 'char' && res.text) {
+      out += res.text;
+    } else if (res && res.kind === 'diacritic' && out.length > 0) {
+      const lastCh = out[out.length - 1];
+      const mapped = TONE_MAP[res.key] && TONE_MAP[res.key][lastCh];
+      if (mapped) out = out.slice(0, -1) + mapped;
+    }
+  }
+
+  if (drawStatusBadge) {
+    drawStatusBadge.textContent = out
+      ? `Nhận diện (${clusterCount} chữ): "${out}"`
+      : `Đã vẽ ${clusterCount} cụm — bấm chọn chữ tiếng Việt bên dưới nếu nét chưa khớp`;
+  }
+  return { recognizedText: out, singleDiacritic: null, clusterCount };
+}
+
+function redrawPad() {
+  if (!drawCanvas) return;
+  const ctx = drawCanvas.getContext('2d');
+  ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+
+  // Dòng kẻ ô ly hỗ trợ viết thẳng hàng
+  ctx.save();
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([6, 6]);
+  [0.25, 0.5, 0.78].forEach((r) => {
+    const y = drawCanvas.height * r;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(drawCanvas.width, y);
+    ctx.stroke();
+  });
+  ctx.restore();
+
+  // Vẽ đường phân tách từ nếu người dùng bấm Space
+  let lastSpaceX = null;
+  for (const s of drawStrokes) {
+    if (!s.isSpace && s.pts && s.pts.length) {
+      const b = getStrokeBBox(s.pts);
+      lastSpaceX = b.maxX + 16;
+    } else if (s.isSpace && lastSpaceX !== null) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.5)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(lastSpaceX, 16);
+      ctx.lineTo(lastSpaceX, drawCanvas.height - 16);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  ctx.save();
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 4.5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  const all = activeStroke ? [...drawStrokes, { pts: activeStroke, isSpace: false }] : drawStrokes;
+  for (const item of all) {
+    if (item.isSpace || !item.pts || !item.pts.length) continue;
+    ctx.beginPath();
+    ctx.moveTo(item.pts[0].x, item.pts[0].y);
+    for (let i = 1; i < item.pts.length; i++) {
+      ctx.lineTo(item.pts[i].x, item.pts[i].y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  analyzeCurrentDrawing();
+}
+
+function getCanvasPoint(evt) {
+  const rect = drawCanvas.getBoundingClientRect();
+  const scaleX = drawCanvas.width / (rect.width || 1);
+  const scaleY = drawCanvas.height / (rect.height || 1);
+  return {
+    x: (evt.clientX - rect.left) * scaleX,
+    y: (evt.clientY - rect.top) * scaleY
+  };
+}
+
+if (btnDrawPad && drawModal) {
+  btnDrawPad.addEventListener('click', () => {
+    drawModal.classList.remove('hidden');
+    redrawPad();
+  });
+  btnCloseDraw.addEventListener('click', () => drawModal.classList.add('hidden'));
+  drawModal.addEventListener('click', (e) => {
+    if (e.target === drawModal) drawModal.classList.add('hidden');
+  });
+
+  btnDrawUndo.addEventListener('click', () => {
+    drawStrokes.pop();
+    redrawPad();
+  });
+
+  if (btnDrawSpace) {
+    btnDrawSpace.addEventListener('click', () => {
+      drawStrokes.push({ pts: [], isSpace: true });
+      redrawPad();
+      showToast('␣ Đã đánh dấu khoảng cách tách từ');
+    });
+  }
+
+  btnDrawClear.addEventListener('click', () => {
+    drawStrokes = [];
+    activeStroke = null;
+    redrawPad();
+  });
+
+  document.querySelectorAll('.mark-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.getAttribute('data-mark');
+      if (m) applyDiacriticToWordOutput(m);
+    });
+  });
+
+  if (btnDrawCommit) {
+    btnDrawCommit.addEventListener('click', () => {
+      const res = analyzeCurrentDrawing();
+      if (res.singleDiacritic) {
+        applyDiacriticToWordOutput(res.singleDiacritic.key);
+        drawStrokes = [];
+        activeStroke = null;
+        redrawPad();
+        return;
+      }
+      if (!res.recognizedText) {
+        showToast('⚠️ Chưa nhận diện được chữ — hãy viết rõ nét hoặc bấm chọn chữ cái tiếng Việt bên dưới');
+        return;
+      }
+      insertTextAtCursor(wordOutputEl, res.recognizedText);
+      showToast(`✅ Đã chèn "${res.recognizedText}" vào câu`);
+      drawStrokes = [];
+      activeStroke = null;
+      redrawPad();
+      drawModal.classList.add('hidden');
+    });
+  }
+
+  drawCanvas.addEventListener('pointerdown', (e) => {
+    isDrawingPad = true;
+    drawCanvas.setPointerCapture(e.pointerId);
+    activeStroke = [getCanvasPoint(e)];
+    redrawPad();
+  });
+
+  drawCanvas.addEventListener('pointermove', (e) => {
+    if (!isDrawingPad || !activeStroke) return;
+    activeStroke.push(getCanvasPoint(e));
+    redrawPad();
+  });
+
+  const finishDrawStroke = () => {
+    if (!isDrawingPad) return;
+    isDrawingPad = false;
+    if (activeStroke && activeStroke.length > 0) {
+      drawStrokes.push({ pts: activeStroke, isSpace: false });
+    }
+    activeStroke = null;
+    redrawPad();
+  };
+
+  drawCanvas.addEventListener('pointerup', finishDrawStroke);
+  drawCanvas.addEventListener('pointercancel', finishDrawStroke);
+}
+
+
+// =========================================================================
+// 3. TRỢ NĂNG KHIẾM THÍNH & KHIẾM THỊ (AUDIO CUES, AUTO-SPEAK, PHỤ ĐỀ LỚN, PHÍM TẮT)
+// =========================================================================
+const btnAutoSpeak = document.getElementById('btn-toggle-autospeak');
+const btnSubtitleMode = document.getElementById('btn-toggle-subtitle');
+const btnAudioCue = document.getElementById('btn-toggle-audiocue');
+const holdSpeedSelect = document.getElementById('hold-speed-select');
+const subtitleBanner = document.getElementById('large-subtitle-banner');
+const subtitleTextEl = document.getElementById('large-subtitle-text');
+
+let isAutoSpeakEnabled = true;
+let isLargeSubtitleEnabled = false;
+let isAudioCueEnabled = true;
+let autoSpeakTimer = null;
+let lastSpokenSentence = '';
+
+let audioCtx = null;
+function playCueTone(type) {
+  if (!isAudioCueEnabled) return;
+  try {
+    const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextCtor) return;
+    if (!audioCtx) audioCtx = new AudioContextCtor();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+
+    const nowT = audioCtx.currentTime;
+    if (type === 'mic_on') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(587.33, nowT);
+      osc.frequency.exponentialRampToValueAtTime(880, nowT + 0.12);
+    } else if (type === 'mic_off') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(659.25, nowT);
+      osc.frequency.exponentialRampToValueAtTime(440, nowT + 0.12);
+    } else if (type === 'commit') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(783.99, nowT);
+      osc.frequency.setValueAtTime(1046.5, nowT + 0.08);
+    } else {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(300, nowT);
+    }
+
+    gain.gain.setValueAtTime(0.08, nowT);
+    gain.gain.exponentialRampToValueAtTime(0.001, nowT + 0.18);
+    osc.start(nowT);
+    osc.stop(nowT + 0.19);
+  } catch (e) {
+    console.warn(e);
+  }
+}
+
+function triggerHaptic(pattern) {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(pattern);
+    } catch (_) {}
+  }
+}
+
+function speakTextNow(rawText, forceSpeak = false) {
+  const clean = (rawText || '').replace(/\[.*?\]/g, '').trim();
+  if (!clean) return;
+  if (!forceSpeak && clean === lastSpokenSentence) return;
+  lastSpokenSentence = clean;
+
+  if (typeof speechSynthesis === 'undefined') return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(clean);
+  u.lang = 'vi-VN';
+  const emo = EMOTION_INFO[currentEmotionName] || EMOTION_INFO['Bình thường'];
+  u.pitch = emo.pitch;
+  u.rate = emo.rate;
+  speechSynthesis.speak(u);
+}
+
+function syncLargeSubtitle() {
+  if (!subtitleBanner || !subtitleTextEl) return;
+  const txt = (wordOutputEl.value || '').trim();
+  if (isLargeSubtitleEnabled) {
+    subtitleBanner.classList.remove('hidden');
+    subtitleTextEl.textContent = txt || 'Đang chờ nội dung giao tiếp...';
+  } else {
+    subtitleBanner.classList.add('hidden');
+  }
+}
+
+function scheduleAutoSpeak() {
+  if (!isAutoSpeakEnabled) return;
+  clearTimeout(autoSpeakTimer);
+  autoSpeakTimer = setTimeout(() => {
+    const currentVal = (wordOutputEl.value || '').trim();
+    if (currentVal.length >= 2) {
+      speakTextNow(currentVal, false);
+    }
+  }, 1500);
+}
+
+if (btnAutoSpeak) {
+  btnAutoSpeak.addEventListener('click', () => {
+    isAutoSpeakEnabled = !isAutoSpeakEnabled;
+    btnAutoSpeak.textContent = isAutoSpeakEnabled ? '🔊 Tự đọc: BẬT' : '🔇 Tự đọc: TẮT';
+    btnAutoSpeak.classList.toggle('active-toggle', isAutoSpeakEnabled);
+    playCueTone(isAutoSpeakEnabled ? 'mic_on' : 'mic_off');
+    showToast(isAutoSpeakEnabled ? '🔊 Đã bật tự động đọc câu khi chốt' : '🔇 Đã tắt tự động đọc');
+  });
+}
+
+if (btnSubtitleMode) {
+  btnSubtitleMode.addEventListener('click', () => {
+    isLargeSubtitleEnabled = !isLargeSubtitleEnabled;
+    btnSubtitleMode.textContent = isLargeSubtitleEnabled ? '📺 Chữ lớn: BẬT' : '📺 Chữ lớn: TẮT';
+    btnSubtitleMode.classList.toggle('active-toggle', isLargeSubtitleEnabled);
+    syncLargeSubtitle();
+    playCueTone(isLargeSubtitleEnabled ? 'mic_on' : 'mic_off');
+  });
+}
+
+if (btnAudioCue) {
+  btnAudioCue.addEventListener('click', () => {
+    isAudioCueEnabled = !isAudioCueEnabled;
+    btnAudioCue.textContent = isAudioCueEnabled ? '🔔 Âm báo: BẬT' : '🔕 Âm báo: TẮT';
+    btnAudioCue.classList.toggle('active-toggle', isAudioCueEnabled);
+    if (isAudioCueEnabled) playCueTone('commit');
+  });
+}
+
+if (holdSpeedSelect) {
+  holdSpeedSelect.addEventListener('change', (e) => {
+    const val = parseInt(e.target.value, 10);
+    if (!Number.isNaN(val) && val >= 500) {
+      HOLD_MS = val;
+      showToast(`⏱️ Đã đổi thời gian giữ tay thành ${(HOLD_MS / 1000).toFixed(1)}s`);
+    }
+  });
+}
+
+if (wordOutputEl) {
+  wordOutputEl.addEventListener('input', () => {
+    syncLargeSubtitle();
+    scheduleAutoSpeak();
+  });
+}
+
+if (btnSpeak) {
+  btnSpeak.addEventListener('click', () => {
+    speakTextNow(wordOutputEl.value, true);
+  });
+}
+
+if (btnClear) {
+  btnClear.addEventListener('click', () => {
+    lastSpokenSentence = '';
+    syncLargeSubtitle();
+    playCueTone('mic_off');
+  });
+}
+
+// Nạp sẵn bộ từ điển VSL cơ bản nếu bộ nhớ chưa có mẫu nào
+function seedStarterVslDictionaryIfEmpty() {
+  const hasStarter =
+    brainData.motionSamples.some((m) => m.label && m.label.startsWith('VSL_')) ||
+    brainData.staticSamples.some((s) => s.label && s.label.startsWith('VSL_'));
+  if (hasStarter) return;
+
+  const starterMotions = [
+    {
+      label: 'VSL_XIN_CHAO',
+      trajectory: [
+        [0, 0], [0.22, -0.18], [-0.18, -0.35], [0.25, -0.52],
+        [-0.22, -0.68], [0.24, -0.82], [-0.15, -0.92], [0.1, -1.0],
+        [-0.08, -1.05], [0.06, -1.08], [-0.04, -1.1], [0.02, -1.12],
+        [-0.01, -1.13], [0.01, -1.14], [0, -1.14], [0, -1.15]
+      ]
+    },
+    {
+      label: 'VSL_CAM_ON',
+      trajectory: [
+        [0, 0], [0.05, 0.15], [0.12, 0.3], [0.2, 0.45],
+        [0.28, 0.58], [0.35, 0.68], [0.42, 0.76], [0.48, 0.82],
+        [0.52, 0.86], [0.55, 0.89], [0.57, 0.91], [0.58, 0.92],
+        [0.59, 0.93], [0.6, 0.93], [0.6, 0.94], [0.61, 0.94]
+      ]
+    },
+    {
+      label: 'VSL_GIUP_DO',
+      trajectory: [
+        [0, 0], [0, -0.15], [0, -0.3], [0, -0.45],
+        [0, -0.58], [0, -0.7], [0, -0.8], [0, -0.88],
+        [0, -0.94], [0, -0.98], [0, -1.01], [0, -1.03],
+        [0, -1.04], [0, -1.05], [0, -1.06], [0, -1.06]
+      ]
+    }
+  ];
+
+  brainData.motionSamples.push(...starterMotions);
+  saveBrain();
+  showToast('🤟 Đã nạp sẵn mẫu VSL cơ bản (Xin chào, Cảm ơn, Giúp đỡ)');
+}
+
+const _origLoadBrain = loadBrain;
+loadBrain = function () {
+  _origLoadBrain();
+  setTimeout(seedStarterVslDictionaryIfEmpty, 350);
+};
+
+// Phản hồi âm thanh & rung khi nhận diện thành công
+const _origShowToast = showToast;
+showToast = function (msg) {
+  _origShowToast(msg);
+  if (msg.includes('✅') || msg.includes('🎤') || msg.includes('🎉')) {
+    playCueTone('commit');
+    triggerHaptic(60);
+  }
+};
+
+// Phím tắt trợ năng cho người khiếm thị (Alt+M bật/tắt mic, Alt+S đọc ngay, Alt+X xóa, Alt+C bật/tắt cam)
+document.addEventListener('keydown', (e) => {
+  if (e.altKey && !e.ctrlKey && !e.metaKey) {
+    const k = e.key.toLowerCase();
+    if (k === 'm' && btnVoiceInput) {
+      e.preventDefault();
+      playCueTone(isListeningVoice ? 'mic_off' : 'mic_on');
+      btnVoiceInput.click();
+    } else if (k === 's') {
+      e.preventDefault();
+      speakTextNow(wordOutputEl.value, true);
+    } else if (k === 'x' && btnClear) {
+      e.preventDefault();
+      btnClear.click();
+    } else if (k === 'c' && btnToggleCam) {
+      e.preventDefault();
+      btnToggleCam.click();
+    }
+  }
+});
+
+
+// =========================================================================
+// 4. ĐIỀU HƯỚNG TAB GỌN GÀNG & CÂU GIAO TIẾP NHANH (v11 CLEAN UI)
+// =========================================================================
+const tabBtns = document.querySelectorAll('.nav-tab-btn');
+const panelLive = document.getElementById('tab-panel-live');
+const panelTrain = document.getElementById('tab-panel-train');
+const quickPhraseBtns = document.querySelectorAll('.quick-phrase-btn');
+
+tabBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const target = btn.getAttribute('data-tab');
+    tabBtns.forEach((b) => b.classList.toggle('active', b === btn));
+    if (panelLive && panelTrain) {
+      panelLive.classList.toggle('hidden', target !== 'live');
+      panelTrain.classList.toggle('hidden', target !== 'train');
+    }
+  });
+});
+
+quickPhraseBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const phrase = btn.getAttribute('data-phrase') || btn.textContent.trim();
+    if (!phrase) return;
+    const current = (wordOutputEl.value || '').trim();
+    wordOutputEl.value = current ? `${current} ${phrase}` : phrase;
+    syncLargeSubtitle();
+    speakTextNow(wordOutputEl.value, true);
+    showToast(`💬 Đã chọn câu nhanh: "${phrase}"`);
+  });
+});
+
+
+// =========================================================================
+// 5. TỰ ĐỘNG HỌC TƯ THẾ TAY TỪ HÌNH ẢNH (.JPG, .PNG, .WEBP) (v12)
+// =========================================================================
+const imageDropZone = document.getElementById('image-drop-zone');
+const inputImageFile = document.getElementById('input-image-file');
+const imageLearnPanel = document.getElementById('image-learn-panel');
+const learnImagePreview = document.getElementById('learn-image-preview');
+const learnImageCanvas = document.getElementById('learn-image-canvas');
+const learnImageCtx = learnImageCanvas ? learnImageCanvas.getContext('2d') : null;
+const imageLearnLog = document.getElementById('image-learn-log');
+
+const imageHands = new Hands({
+  locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+});
+imageHands.setOptions({
+  maxNumHands: 2,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.55,
+  minTrackingConfidence: 0.55
+});
+
+let latestImageHandLmList = [];
+imageHands.onResults((res) => {
+  latestImageHandLmList = res.multiHandLandmarks || [];
+});
+
+if (imageDropZone) {
+  imageDropZone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    imageDropZone.classList.add('dragover');
+  });
+  imageDropZone.addEventListener('dragleave', () => imageDropZone.classList.remove('dragover'));
+  imageDropZone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    imageDropZone.classList.remove('dragover');
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      const imgs = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'));
+      if (imgs.length > 0) autoLearnFromImageFiles(imgs);
+    }
+  });
+}
+
+if (inputImageFile) {
+  inputImageFile.addEventListener('change', (e) => {
+    if (e.target.files && e.target.files.length > 0) {
+      autoLearnFromImageFiles(Array.from(e.target.files));
+    }
+  });
+}
+
+function resolveImageLabel(file, ruleLetter) {
+  const baseName = file.name.replace(/\.[^/.]+$/, '').trim().toUpperCase();
+  const isGenericName = /^(IMG|DSC|PXL|SCREENSHOT|PHOTO|IMAGE|HAND|SIGN|WIN|\d+)[-_0-9]*$/i.test(baseName);
+  if (baseName && baseName.length <= 24 && !isGenericName) {
+    return baseName;
+  }
+  if (ruleLetter && ruleLetter !== '?') {
+    return ruleLetter;
+  }
+  return `KY_HIEU_${brainData.autoClusterIndex++}`;
+}
+
+async function autoLearnFromImageFiles(files) {
+  if (!learnImageCanvas || !learnImageCtx) return;
+  imageLearnPanel.classList.remove('hidden');
+
+  let totalAdded = 0;
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    if (videoStatusBadge) {
+      videoStatusBadge.textContent = `Đang học ảnh (${i + 1}/${files.length})`;
+    }
+
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.src = url;
+
+    await new Promise((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = (err) => reject(err);
+    });
+
+    if (learnImagePreview) learnImagePreview.src = url;
+
+    const w = img.naturalWidth || img.width || 480;
+    const h = img.naturalHeight || img.height || 360;
+    learnImageCanvas.width = w;
+    learnImageCanvas.height = h;
+    learnImageCtx.clearRect(0, 0, w, h);
+    learnImageCtx.drawImage(img, 0, 0, w, h);
+
+    latestImageHandLmList = [];
+    await imageHands.send({ image: learnImageCanvas });
+
+    if (latestImageHandLmList.length > 0) {
+      let fileSamplesAdded = 0;
+      const labelsForFile = [];
+
+      for (const handLm of latestImageHandLmList) {
+        const vec = extractStaticVector(handLm);
+        const ruleInfo = classifyBuiltInLetterWithConfidence(handLm);
+        const ruleLetter = ruleInfo ? ruleInfo.letter : '?';
+        const label = resolveImageLabel(file, ruleLetter);
+
+        // Lưu 2 bản sao có nhiễu nhẹ để tăng khả năng khớp khi đổi góc/cự ly trên webcam
+        brainData.staticSamples.push({ label, vector: vec });
+        const jitterVec = vec.map((val, idx) =>
+          idx < 63 ? val * (1 + ((idx % 3) - 1) * 0.015) : val
+        );
+        brainData.staticSamples.push({ label, vector: jitterVec });
+
+        fileSamplesAdded += 2;
+        totalAdded += 2;
+        labelsForFile.push(label);
+      }
+
+      saveBrain();
+      const uniqueLabels = [...new Set(labelsForFile)].join(', ');
+      if (imageLearnLog) {
+        imageLearnLog.textContent = `✅ "${file.name}": nhận diện ${latestImageHandLmList.length} bàn tay → lưu nhãn [${uniqueLabels}] (${fileSamplesAdded} mẫu)`;
+      }
+    } else if (imageLearnLog) {
+      imageLearnLog.textContent = `⚠️ Không thấy bàn tay rõ ràng trong "${file.name}" — hãy chọn ảnh tay rõ nét hơn`;
+    }
+
+    URL.revokeObjectURL(url);
+  }
+
+  if (videoStatusBadge) {
+    videoStatusBadge.textContent = totalAdded > 0 ? '✅ Đã học từ ảnh!' : 'Sẵn sàng';
+  }
+  if (totalAdded > 0) {
+    runMlpTrainingAndUpdateUI(false);
+    showToast(`🖼️ AI đã tự học thêm ${totalAdded} mẫu tĩnh & cập nhật MLP!`);
+  }
+}
+
+
+// =========================================================================
+// 6. TẢI APP VỀ DÙNG (PWA INSTALL + SERVICE WORKER + TẢI GÓI CẤU HÌNH) (v13)
+// =========================================================================
+const btnInstallPwa = document.getElementById('btn-install-pwa');
+const btnDownloadBundle = document.getElementById('btn-download-bundle');
+const pwaInstallStatus = document.getElementById('pwa-install-status');
+const installGuideNote = document.getElementById('install-guide-note');
+
+let deferredInstallPrompt = null;
+
+if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch((err) => {
+      console.warn('SW register skipped:', err);
+    });
+  });
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  if (pwaInstallStatus) {
+    pwaInstallStatus.textContent = 'Sẵn sàng cài đặt';
+  }
+  if (installGuideNote) {
+    installGuideNote.innerHTML =
+      '<strong>Trình duyệt đã sẵn sàng cài app:</strong> Bấm <em>Cài đặt ứng dụng</em> ở trên để đưa HandVision ra màn hình chính / thanh ứng dụng.';
+  }
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  if (pwaInstallStatus) {
+    pwaInstallStatus.textContent = '✅ Đã cài app';
+  }
+  showToast('📲 HandVision đã được cài đặt thành công!');
+});
+
+if (btnInstallPwa) {
+  btnInstallPwa.addEventListener('click', async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      const choice = await deferredInstallPrompt.userChoice;
+      if (choice && choice.outcome === 'accepted') {
+        showToast('📲 Đang cài đặt HandVision...');
+      }
+      deferredInstallPrompt = null;
+      return;
+    }
+
+    const isStandalone =
+      window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    if (isStandalone) {
+      showToast('✅ Bạn đang sử dụng HandVision ở chế độ ứng dụng độc lập!');
+      return;
+    }
+
+    if (window.location.protocol === 'file:') {
+      alert(
+        'Đang mở trực tiếp bằng file://. Để cài app qua trình duyệt, hãy chạy qua Local Server (ví dụ Live Server / python -m http.server) hoặc dùng nút "Tải file cấu hình (.json)" / gói dự án.'
+      );
+    } else {
+      alert(
+        'Nếu nút cài tự động chưa hiện: trên Chrome/Edge chọn biểu tượng Cài đặt trên thanh địa chỉ hoặc Menu (⋮) → Cài đặt trang; trên iPhone/Safari bấm Chia sẻ → Thêm vào Màn hình chính.'
+      );
+    }
+  });
+}
+
+if (btnDownloadBundle) {
+  btnDownloadBundle.addEventListener('click', () => {
+    const bundlePayload = {
+      appName: 'HandVision Accessibility',
+      version: 'v14',
+      exportedAt: new Date().toISOString(),
+      brainData
+    };
+    const blob = new Blob([JSON.stringify(bundlePayload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'handvision-app-bundle-v14.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('📦 Đã tải gói cấu hình & dữ liệu AI (.json)!');
+  });
 }
